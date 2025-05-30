@@ -1,4 +1,5 @@
 use rayon::prelude::*;
+#[cfg(feature = "blake3")]
 use rs_merkle::algorithms::Blake3Algorithm;
 #[cfg(feature = "keccak256")]
 use rs_merkle::algorithms::Keccak256;

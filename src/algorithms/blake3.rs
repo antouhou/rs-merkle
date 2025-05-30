@@ -1,8 +1,10 @@
+#[cfg(feature = "blake3")]
 use crate::{prelude::*, Hasher};
-
+#[cfg(feature = "blake3")]
 #[derive(Clone, Debug)]
 pub struct Blake3Algorithm {}
 
+#[cfg(feature = "blake3")]
 /// ['Hasher'] crate::Hasher
 impl Hasher for Blake3Algorithm {
     type Hash = [u8; 32];
