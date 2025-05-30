@@ -1,4 +1,6 @@
 use rayon::prelude::*;
+#[cfg(feature = "blake3")]
+use rs_merkle::algorithms::Blake3Algorithm;
 #[cfg(feature = "keccak256")]
 use rs_merkle::algorithms::Keccak256;
 use rs_merkle::{
@@ -19,6 +21,12 @@ pub struct TestData48 {
 }
 
 pub struct TestDataKeccak256 {
+    pub leaf_values: Vec<String>,
+    pub expected_root_hex: String,
+    pub leaf_hashes: Vec<[u8; 32]>,
+}
+#[derive(Debug)]
+pub struct TestDataBlak3 {
     pub leaf_values: Vec<String>,
     pub expected_root_hex: String,
     pub leaf_hashes: Vec<[u8; 32]>,
@@ -86,6 +94,20 @@ pub fn setup_keccak256() -> TestDataKeccak256 {
         .map(|x| Keccak256::hash(x.as_bytes()))
         .collect();
     TestDataKeccak256 {
+        leaf_values: leaf_values.iter().cloned().map(String::from).collect(),
+        leaf_hashes,
+        expected_root_hex: String::from(expected_root_hex),
+    }
+}
+
+pub fn setup_blake3() -> TestDataBlak3 {
+    let leaf_values = ["a", "b", "c", "d", "e", "f"];
+    let expected_root_hex = "f0bba0f0472fad1a198e52266b726fa6eac3da0dd28eb1a2f1bc08d09e7f0c30";
+    let leaf_hashes = leaf_values
+        .iter()
+        .map(|x| Blake3Algorithm::hash(x.as_bytes()))
+        .collect();
+    TestDataBlak3 {
         leaf_values: leaf_values.iter().cloned().map(String::from).collect(),
         leaf_hashes,
         expected_root_hex: String::from(expected_root_hex),
