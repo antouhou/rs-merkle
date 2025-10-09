@@ -1,5 +1,6 @@
 use crate::prelude::*;
 use crate::{partial_tree::PartialTree, utils, utils::indices, Hasher, MerkleProof};
+use std::boxed::Box;
 
 /// [`MerkleTree`] is a Merkle Tree that is well suited for both basic and advanced usage.
 ///
@@ -163,6 +164,68 @@ impl<T: Hasher> MerkleTree<T> {
         }
 
         helper_nodes
+    }
+
+    /// Returns a Proof Tree (one layer below the root) of the given indices
+    fn ordered_proof_tree(&self, leaf_indices: &[usize]) -> Vec<ProofNode<T::Hash>> {
+        let mut current_layer_indices = leaf_indices.to_vec();
+
+        let mut proof_tree = Vec::new();
+        // Set initial max of proof leaves similar to the leaves of this tree
+        // This decreases as we go up to 1 layer below the root; a vec size of 2.
+        proof_tree.resize_with(self.leaves_len(), || None);
+
+        for (tree_layer_index, tree_layer) in self.layer_tuples().iter().enumerate() {
+            // calculate the number of "leaves" on this layer
+            let max_leaves = proof_tree.len();
+
+            // Insert immediately the chosen indices, since current layer is at the bottom.
+            if tree_layer_index == 0 {
+                for curr_layer_index in &current_layer_indices {
+                    if let Some((leaf_index, hash)) = tree_layer.get(*curr_layer_index) {
+                        // construct as a leaf
+                        let leaf = ProofNode::Leaf(hash.clone());
+                        // insert to its position
+                        proof_tree[*leaf_index] = Some(leaf);
+                    }
+                }
+            }
+
+            let siblings = utils::indices::sibling_indices(&current_layer_indices);
+            // Filter all nodes that do not require an additional hash to be calculated
+            let helper_indices = utils::collections::difference(&siblings, &current_layer_indices);
+
+            for index in helper_indices {
+                if let Some(tuple) = tree_layer.get(index) {
+                    // loop through the whole elements, starting at the sibling's index
+                    let mut iter_index = tuple.0;
+
+                    for _ in 0..max_leaves {
+                        // if the position is empty, insert immediately
+                        if let &None = &proof_tree[iter_index] {
+                            let leaf = ProofNode::Leaf(tuple.1.clone());
+                            proof_tree[iter_index] = Some(leaf);
+
+                            break;
+                        }
+
+                        // current index/position has a proof node already; move to the next position
+                        iter_index = (iter_index + 1) % max_leaves;
+                    }
+                }
+            }
+
+            // Merge, and create an upper layer. Stop merging until we reach a layer just below the root
+            if proof_tree.len() > 2 {
+                proof_tree = temp_proof_layer::<T>(proof_tree);
+            }
+
+            // move one layer up
+            current_layer_indices = indices::parent_indices(&current_layer_indices);
+        }
+
+        // flatten `Option`
+        proof_tree.into_iter().filter_map(|n| n).collect()
     }
 
     /// Returns the Merkle proof required to prove the inclusion of items in a data set.
@@ -567,5 +630,139 @@ impl<T: Hasher> MerkleTree<T> {
 
         // Building a partial tree with the changes that would be needed to the working tree
         PartialTree::<T>::build(partial_tree_tuples, uncommitted_tree_depth).ok()
+    }
+}
+
+/// Returns a temporary list of Proof Nodes, representing the next proof layer.
+fn temp_proof_layer<T: Hasher>(
+    current_layer: Vec<Option<ProofNode<T::Hash>>>,
+) -> Vec<Option<ProofNode<T::Hash>>> {
+    let current_layer_len = current_layer.len();
+
+    let mut upper_layer = vec![];
+    let mut right_index = 1;
+
+    // start on 1, to be able to get both left and right nodes
+    while right_index < current_layer_len {
+        let left_index = right_index - 1;
+
+        // create a new node, comprising the left and right nodes
+        let left = current_layer[left_index].clone();
+        let right = current_layer[right_index].clone();
+        let new_node = ProofNode::new_node(left, right);
+
+        // push up to a layer above the current layer
+        upper_layer.push(new_node);
+
+        // move to the next 2 nodes
+        right_index += 2;
+    }
+
+    // for odd-numbered list (odd number of leaves), just copy the last node
+    if current_layer.len() % 2 != 0 {
+        upper_layer.push(current_layer[current_layer_len - 1].clone());
+    }
+
+    upper_layer
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum ProofNode<Hash> {
+    Leaf(Hash),
+    Node(Vec<Box<ProofNode<Hash>>>),
+}
+
+impl<T: Clone + Into<Vec<u8>>> std::fmt::Debug for ProofNode<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            ProofNode::Leaf(hash) => write!(f, "{}", utils::collections::to_hex_string(hash)),
+            ProofNode::Node(layer_trees) => f.debug_list().entries(layer_trees.iter()).finish(),
+        }
+    }
+}
+
+impl<T> ProofNode<T> {
+    fn new_node(left_opt: Option<Self>, right_opt: Option<Self>) -> Option<Self> {
+        let Some(left) = left_opt else {
+            // if left does not exist, return the right node
+            return right_opt;
+        };
+
+        match right_opt {
+            // merge left and right
+            Some(right) => {
+                let children = vec![Box::new(left), Box::new(right)];
+                Some(ProofNode::<T>::Node(children))
+            }
+            // return left node
+            None => Some(left),
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+
+    use sha2::{digest::FixedOutput, Digest, Sha256};
+
+    use crate::{utils, Hasher};
+    use core::convert::TryInto;
+    use std::{
+        io::Bytes,
+        println,
+        vec::{self, Vec},
+    };
+
+    use crate::{algorithms::Sha256 as Sha256Algo, MerkleTree};
+
+    // ECDSA Keys
+    const ALICE: &str = "0xd43593c715fdd31c61141abd04a99fd6822c8558854ccde39a5684e7a56da27d";
+    const BOB: &str = "0x8eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26a48";
+    const CHARLIE: &str = "0x90b5ab205c6974c9ea841be688864633dc9ca8a357843eeacf2314649965fe22";
+    const DAVE: &str = "0x306721211d5404bd9da88e0204360a1a9ab8b87c66c1bc2fcdd37f3c2222cc20";
+    const EVE: &str = "0xe659a7a1628cdd93febc04a4e0646ea20e9f5f0ce097d9a05290d4a9e054df4e";
+    const FERDIE: &str = "0x1cbd2d43530a44705ad088af313e18f80b53ef16b36177cd4b77b846f2a5f07c";
+    const GEORGE: &str = "0x4603307f855321776922daeea21ee31720388d097cdaac66f05a6f8462b31757";
+    const HELEN: &str = "0x6a59f7fc9be2dbb25f4657c5595066847f49ef28ea5b1608de85f2a8889f161b";
+    const IAN: &str = "0x1206960f920a23f7f4c43cc9081ec2ed0721f31a9bef2c10fd7602e16e08a32c";
+    const JASON: &str = "0xea7fd19a248dcb4df01ddb3eb8b5182ac4e746c30eaff6ac8037eff5f5f62b79";
+
+    fn validators() -> Vec<[u8; 32]> {
+        let data = [
+            ALICE, BOB, CHARLIE, DAVE, EVE, FERDIE, GEORGE, HELEN, IAN, JASON,
+        ];
+
+        data.iter()
+            .enumerate()
+            .map(|(idx, d)| {
+                let bytes = d.as_bytes();
+
+                let mut hasher = Sha256::new();
+                hasher.update(bytes);
+                let hash_bytes = <[u8; 32]>::from(hasher.finalize_fixed());
+
+                let bytes_hex = utils::collections::to_hex_string(&hash_bytes);
+                println!("V({idx}): {bytes_hex}");
+
+                hash_bytes
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_ordered_proof_tree() {
+        let leaves = validators();
+
+        let mut chosen = Vec::new();
+        chosen.push(0);
+        chosen.push(7);
+        chosen.push(9);
+
+        let mut tree = MerkleTree::<Sha256Algo>::from_leaves(&leaves);
+
+        let proof = tree.ordered_proof_tree(&chosen);
+        println!("Proof: {proof:#?}");
+
+        println!("\nroot: {:?}", tree.root_hex());
     }
 }
