@@ -219,8 +219,10 @@ impl<T: Hasher> MerkleProof<T> {
             .cloned()
             .zip(leaf_hashes.iter().cloned())
             .collect();
-        // Sorting leaves by indexes in case they weren't sorted already
-        leaf_tuples.sort_by(|(a, _), (b, _)| a.cmp(b));
+        // Sorting leaves by indexes in case they weren't sorted already.
+        // `sort_unstable_by_key` avoids the large stack frame of stable
+        // driftsort, which exceeds Solana SBF's 4 KB per-function limit.
+        leaf_tuples.sort_unstable_by_key(|(index, _)| *index);
         // Getting back _sorted_ indices
         let (sorted_indices, _): (Vec<_>, Vec<_>) = leaf_tuples.iter().cloned().unzip();
 
@@ -242,7 +244,7 @@ impl<T: Hasher> MerkleProof<T> {
         match proof_layers.first_mut() {
             Some(first_layer) => {
                 first_layer.append(&mut leaf_tuples);
-                first_layer.sort_by(|(a, _), (b, _)| a.cmp(b));
+                first_layer.sort_unstable_by_key(|(index, _)| *index);
             }
             None => proof_layers.push(leaf_tuples),
         }
